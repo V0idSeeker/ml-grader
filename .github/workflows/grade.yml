@@ -26,12 +26,15 @@ jobs:
           T=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=ml-platform-grader" | jq -r .value)
           curl -sf -X POST -H "Authorization: Bearer $T" "$API/api/grader/job" -o job.json
           echo "::add-mask::$(jq -r .token job.json)"
-          mkdir -p work/sub work/hidden work/out work/artifacts && chmod 777 work/out   # container runs as uid 1000
-          git clone -q --depth 50 "https://x-access-token:$(jq -r .token job.json)@github.com/$(jq -r .repo job.json).git" work/sub
-          git -C work/sub checkout -q "$(jq -r .sha job.json)"; rm -rf work/sub/.git
-          for s in $(jq -r '.stages[]' job.json); do mkdir -p "work/hidden/$s"; curl -sf "$(jq -r --arg s "$s" '.hidden_urls[$s]' job.json)" | tar -xz -C "work/hidden/$s"; done
+          # Before anything can fail, so the last step can always report back.
           echo "stages=$(jq -r '.stages|join(",")' job.json)" >> "$GITHUB_OUTPUT"
           echo "sid=$(jq -r .submission_id job.json)" >> "$GITHUB_OUTPUT"
+          mkdir -p work/sub work/hidden work/out work/artifacts && chmod 777 work/out   # container runs as uid 1000
+          # git errors name the learner's (maybe private) repo, and these logs are public
+          git clone -q --depth 50 "https://x-access-token:$(jq -r .token job.json)@github.com/$(jq -r .repo job.json).git" work/sub 2>/dev/null || { echo "clone failed"; exit 1; }
+          git -C work/sub checkout -q "$(jq -r .sha job.json)" 2>/dev/null || { echo "checkout failed"; exit 1; }
+          rm -rf work/sub/.git
+          for s in $(jq -r '.stages[]' job.json); do mkdir -p "work/hidden/$s"; curl -sf "$(jq -r --arg s "$s" '.hidden_urls[$s]' job.json)" | tar -xz -C "work/hidden/$s"; done
           rm job.json
       - name: Fetch checkpoint artifacts (network)
         run: |
@@ -50,6 +53,8 @@ jobs:
             -v "$PWD/work/sub:/work/sub:ro" -v "$PWD/work/hidden:/work/hidden:ro" \
             -v "$PWD/work/artifacts:/work/artifacts:ro" -v "$PWD/work/out:/work/out" \
             "$IMAGE" --root /work --stages "${{ steps.job.outputs.stages }}" > /dev/null 2>&1 || true
+          # Learner code can write here: never follow a link it left to a file on this machine.
+          if [ -L work/out ] || [ -L work/out/results.json ]; then rm -f work/out/results.json; fi
           echo "passed: $(jq '[.stages[].tests[]|select(.status=="pass")]|length' work/out/results.json 2>/dev/null || echo 0)"
       - name: Post result (OIDC)
         if: always()
