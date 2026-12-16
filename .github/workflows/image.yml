@@ -1,0 +1,22 @@
+name: image
+on:
+  push:
+    tags: ['grader-v*']
+permissions: { contents: read, packages: write }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push grader image
+        run: |
+          set -euo pipefail
+          OWNER=$(echo "$GITHUB_REPOSITORY_OWNER" | tr '[:upper:]' '[:lower:]')
+          IMAGE="ghcr.io/$OWNER/ml-grader-py:$GITHUB_REF_NAME"
+          docker build -t "$IMAGE" image
+          docker push "$IMAGE"

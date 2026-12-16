@@ -1,0 +1,63 @@
+name: grade
+on: { repository_dispatch: { types: [grade] } }
+permissions: { id-token: write, contents: read, packages: read }
+concurrency:
+  group: grade-${{ github.event.client_payload.submission_id }}
+  cancel-in-progress: false
+jobs:
+  grade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      API: "https://ml-platform-olive.vercel.app"
+      IMAGE: "ghcr.io/v0idseeker/ml-grader-py:grader-v0.1.0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Login to GHCR
+        uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Fetch job (OIDC)
+        id: job
+        run: |
+          set -euo pipefail
+          T=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=ml-platform-grader" | jq -r .value)
+          curl -sf -X POST -H "Authorization: Bearer $T" "$API/api/grader/job" -o job.json
+          echo "::add-mask::$(jq -r .token job.json)"
+          mkdir -p work/sub work/hidden work/out work/artifacts && chmod 777 work/out   # container runs as uid 1000
+          git clone -q --depth 50 "https://x-access-token:$(jq -r .token job.json)@github.com/$(jq -r .repo job.json).git" work/sub
+          git -C work/sub checkout -q "$(jq -r .sha job.json)"; rm -rf work/sub/.git
+          for s in $(jq -r '.stages[]' job.json); do mkdir -p "work/hidden/$s"; curl -sf "$(jq -r --arg s "$s" '.hidden_urls[$s]' job.json)" | tar -xz -C "work/hidden/$s"; done
+          echo "stages=$(jq -r '.stages|join(",")' job.json)" >> "$GITHUB_OUTPUT"
+          echo "sid=$(jq -r .submission_id job.json)" >> "$GITHUB_OUTPUT"
+          rm job.json
+      - name: Fetch checkpoint artifacts (network)
+        run: |
+          set -euo pipefail
+          for s in $(echo "${{ steps.job.outputs.stages }}" | tr ',' ' '); do
+            if [ -f "work/hidden/$s/eval.json" ] || [ -f "work/hidden/$s/hidden/eval.json" ]; then
+              mkdir -p "work/artifacts/$s"
+              if [ -f "work/sub/artifacts/$s/artifact.json" ]; then
+                python3 image/artifact.py --manifest "work/sub/artifacts/$s/artifact.json" --out "work/artifacts/$s" || true
+              fi
+            fi
+          done
+      - name: Run tests (no network, no env)
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp --user 1000 --cpus 2 --memory 4g --pids-limit 256 \
+            -v "$PWD/work/sub:/work/sub:ro" -v "$PWD/work/hidden:/work/hidden:ro" \
+            -v "$PWD/work/artifacts:/work/artifacts:ro" -v "$PWD/work/out:/work/out" \
+            "$IMAGE" --root /work --stages "${{ steps.job.outputs.stages }}" > /dev/null 2>&1 || true
+          echo "passed: $(jq '[.stages[].tests[]|select(.status=="pass")]|length' work/out/results.json 2>/dev/null || echo 0)"
+      - name: Post result (OIDC)
+        if: always()
+        env:
+          SUBMISSION_ID: ${{ steps.job.outputs.sid }}
+        run: |
+          set -euo pipefail
+          T=$(curl -sf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=ml-platform-grader" | jq -r .value)
+          R=$(cat work/out/results.json 2>/dev/null || echo '{"version":1,"stages":[]}')
+          jq -n --arg sid "$SUBMISSION_ID" --argjson r "$R" '{submission_id:$sid, results:$r}' \
+            | curl -sf -X POST -H "Authorization: Bearer $T" -H "Content-Type: application/json" --data @- "$API/api/grader/result"
