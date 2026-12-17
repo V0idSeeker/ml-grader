@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
-      API: "https://ml-platform-olive.vercel.app"
+      API: "https://lanternkeep-app.vercel.app"
       IMAGE: "ghcr.io/v0idseeker/ml-grader-py:grader-v0.1.0"
     steps:
       - uses: actions/checkout@v7.0.1
