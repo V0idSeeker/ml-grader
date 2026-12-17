@@ -1,8 +1,13 @@
 name: grade
-on: { repository_dispatch: { types: [grade] } }
+# workflow_dispatch is how the platform starts a run. repository_dispatch stays while the switch rolls out.
+on:
+  workflow_dispatch:
+    inputs:
+      submission_id: { description: 'Submission to grade', required: true, type: string }
+  repository_dispatch: { types: [grade] }
 permissions: { id-token: write, contents: read, packages: read }
 concurrency:
-  group: grade-${{ github.event.client_payload.submission_id }}
+  group: grade-${{ inputs.submission_id || github.event.client_payload.submission_id }}
   cancel-in-progress: false
 jobs:
   grade:
